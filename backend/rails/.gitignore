@@ -1,0 +1,12 @@
+.bundle
+log/*.log
+tmp/**/*
+!tmp/.keep
+storage/*.sqlite3
+storage/*.sqlite3-*
+.env
+.byebug_history
+node_modules
+public/assets
+.rbenv-vars
+config/master.key

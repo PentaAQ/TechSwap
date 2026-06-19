@@ -1,0 +1,49 @@
+# Node / frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+.env
+.env.local
+.env.*.local
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Python / Django
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.sqlite3
+*.sqlite3-journal
+staticfiles/
+media/
+
+# Ruby / Rails
+.bundle
+log/*.log
+tmp/**/*
+!tmp/.keep
+storage/*.sqlite3
+storage/*.sqlite3-*
+.byebug_history
+.rbenv-vars
+config/master.key
+public/assets
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

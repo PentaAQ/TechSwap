@@ -1,0 +1,32 @@
+source "https://rubygems.org"
+
+ruby "~> 3.3"
+
+gem "rails", "~> 7.1.5"
+gem "puma", ">= 5.0"
+gem "sqlite3", "~> 1.7"
+gem "bootsnap", ">= 1.4.4", require: false
+
+# JSON Web Tokens for the shared auth scheme with the Django service.
+gem "jwt", "~> 2.8"
+
+# Password hashing (bcrypt).
+gem "bcrypt", "~> 3.1.7"
+
+# Cross-origin requests from the React frontend.
+gem "rack-cors"
+
+# Load environment variables from .env in dev / test.
+gem "dotenv-rails", groups: %i[development test]
+
+group :development, :test do
+  gem "byebug", platforms: %i[mri windows]
+end
+
+group :development do
+  gem "listen", "~> 3.3"
+  gem "spring"
+end
+
+# Windows compatibility.
+gem "tzinfo-data", platforms: %i[windows jruby]

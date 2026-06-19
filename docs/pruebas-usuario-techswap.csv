@@ -1,0 +1,10 @@
+Tipo de Métrica,Variables a Evaluar,U1,U2,U3,U4,U5,Promedio
+Eficacia,Éxito al buscar y comparar dos componentes,1,1,0,1,1,80%
+Eficacia,Éxito al subir producto con evidencia técnica,1,1,0,1,1,80%
+Eficiencia,Tiempo en completar una compra (segundos),42,71,,35,58,51.5
+Eficiencia,Tiempo en publicar un producto (segundos),168,295,412,142,248,253
+Errores,N° de clics erróneos en el formulario guiado,1,4,8,0,3,3.2
+Satisfacción,Claridad de los bloques visuales (1 al 5),5,4,3,5,4,4.2
+Satisfacción,Utilidad del comparador técnico (1 al 5),5,4,2,5,5,4.2
+Satisfacción,Reducción de fatiga visual / Modo Oscuro (1 al 5),4,5,4,4,5,4.4
+Percepción,Nivel de confianza en la plataforma (1 al 5),4,3,2,5,4,3.6
