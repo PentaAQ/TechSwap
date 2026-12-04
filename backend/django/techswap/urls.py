@@ -15,7 +15,9 @@ urlpatterns = [
     path("api/products/", include("products.urls")),
     path("api/transactions/", include("transactions.urls")),
     path("api/demand/", include("demand.urls")),
+    # GET /metrics para Prometheus (Nginx no enruta esta ruta: solo es interna).
+    path("", include("django_prometheus.urls")),
 ]
 
-if settings.DEBUG:
+if settings.DEBUG or settings.SERVE_MEDIA:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

@@ -1,0 +1,37 @@
+############ CON caché (paso 4) — ventana 244s
+## Consultas SQL de Django: transacciones/s en techswap_products (pg_stat_database)
+{datid="16385", datname="techswap_products", instance="postgres", job="postgres"} => 0.8 @[1796175046]
+## Filas leídas/s en techswap_products (tup_fetched + tup_returned)
+{datid="16385", datname="techswap_products", instance="postgres", job="postgres"} => 99 @[1796175046]
+## CPU de PostgreSQL: media y máxima (% de su límite de 1 CPU)
+{} => 1.2 @[1796175046]
+{} => 1.3 @[1796175046]
+## CPU media de Django por réplica (% de 1 CPU)
+{service="django-1"} => 4.3 @[1796175046]
+{service="django-2"} => 4.4 @[1796175046]
+## p95 del catálogo medido en Django (s)
+{} => 0.009568984430572245 @[1796175046]
+## Hit ratio de Redis en la ventana
+{} => 0.9966952070643315 @[1796175046]
+## Caché vista desde Django (hit/miss/error)
+{result="miss"} => 53 @[1796175046]
+{result="hit"} => 7825 @[1796175046]
+
+############ SIN caché (paso 3, prueba B) — ventana 243s
+## Consultas SQL de Django: transacciones/s en techswap_products (pg_stat_database)
+{datid="16385", datname="techswap_products", instance="postgres", job="postgres"} => 66.5 @[1796173125]
+## Filas leídas/s en techswap_products (tup_fetched + tup_returned)
+{datid="16385", datname="techswap_products", instance="postgres", job="postgres"} => 594 @[1796173125]
+## CPU de PostgreSQL: media y máxima (% de su límite de 1 CPU)
+{} => 2.4 @[1796173125]
+{} => 3.2 @[1796173125]
+## CPU media de Django por réplica (% de 1 CPU)
+{service="django-1"} => 6.6 @[1796173125]
+{service="django-2"} => 6.5 @[1796173125]
+## p95 del catálogo medido en Django (s)
+{} => 0.009830094415213741 @[1796173125]
+## Hit ratio de Redis en la ventana
+{} => NaN @[1796173125]
+## Caché vista desde Django (hit/miss/error)
+
+

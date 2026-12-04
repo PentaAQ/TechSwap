@@ -24,6 +24,42 @@ module Api
           return render_forbidden("Solo el servicio interno puede actualizar la reputación.")
         end
 
+        unless REPUTATION_EVENTS.include?(reputation_event)
+          return render json: { error: "Evento de reputación no válido." }, status: :unprocessable_entity
+        end
+
+        # Idempotencia: si Django reenvía un evento con el mismo eventId
+        # (reintento u outbox), no se vuelve a aplicar.
+        event_id = params[:eventId].to_s.presence
+        if event_id && ReputationEvent.exists?(event_id: event_id)
+          return render json: @user.as_json_payload.merge(duplicate: true)
+        end
+
+        ActiveRecord::Base.transaction do
+          ReputationEvent.create!(event_id: event_id, user: @user, event: reputation_event) if event_id
+          apply_reputation_event!
+        end
+
+        render json: @user.reload.as_json_payload
+      rescue ActiveRecord::RecordNotUnique
+        # Dos entregas simultáneas del mismo evento: la otra ya lo aplicó.
+        render json: @user.reload.as_json_payload.merge(duplicate: true)
+      end
+
+      private
+
+      def internal_request?
+        secret = ENV.fetch("INTERNAL_API_SECRET", "techswap-internal-secret-change-me")
+        request.headers["X-TechSwap-Internal"].to_s == secret
+      end
+
+      REPUTATION_EVENTS = %w[review sale_completed refund].freeze
+
+      def reputation_event
+        params[:event].to_s
+      end
+
+      def apply_reputation_event!
         case reputation_event
         when "review"
           @user.apply_review!(
@@ -35,22 +71,7 @@ module Api
           @user.record_sale_completed!
         when "refund"
           @user.record_refund!
-        else
-          return render json: { error: "Evento de reputación no válido." }, status: :unprocessable_entity
         end
-
-        render json: @user.as_json_payload
-      end
-
-      private
-
-      def internal_request?
-        secret = ENV.fetch("INTERNAL_API_SECRET", "techswap-internal-secret-change-me")
-        request.headers["X-TechSwap-Internal"].to_s == secret
-      end
-
-      def reputation_event
-        params[:event].to_s
       end
 
       def load_user

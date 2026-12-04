@@ -1,0 +1,55 @@
+# Prueba e) Backup y restauración de techswap_products (Django) — 2026-12-02T01:25:10Z
+
+## 1. Dato de prueba ANTES del backup
+creado p-drp-antes-1796174710
+  GET /api/products/p-drp-antes-1796174710/ → 200
+
+## 2. Backup manual
+  [2026-12-02T01:25:12Z] OK  techswap_products → techswap_products_20261202_012512.dump (49621 bytes, 0 s)
+  [2026-12-02T01:25:12Z] OK  techswap_community → techswap_community_20261202_012512.dump (18895 bytes, 0 s)
+
+## 3. Dato creado DESPUÉS del backup (se perderá: ilustra el RPO)
+creado p-drp-despues-1796174710
+
+## 4. DESASTRE: se borran las tablas del catálogo
+  DROP TABLE
+  GET /api/products/ → 500 (también Redis: se vacía en la restauración)
+
+## 5. Restauración: infra/backup/restore.sh django latest
+  [20:25:13] Restaurando techswap_products desde techswap_products_20261202_012512.dump
+  [20:25:13] 1/4 Deteniendo django-1 django-2 reputation-worker
+   Container techswap-django-1-1 Stopping 
+   Container techswap-django-2-1 Stopping 
+   Container techswap-reputation-worker-1 Stopping 
+   Container techswap-django-2-1 Stopped 
+   Container techswap-django-1-1 Stopped 
+   Container techswap-reputation-worker-1 Stopped 
+  [20:25:17] 2/4 pg_restore (--clean, una sola transacción)
+  [20:25:17] 3/4 Vaciando la caché del catálogo en Redis
+  [20:25:17] 4/4 Encendiendo django-1 django-2 reputation-worker
+   Container techswap-postgres-1 Waiting 
+   Container techswap-postgres-1 Healthy 
+   Container techswap-django-migrate-1 Starting 
+   Container techswap-django-migrate-1 Started 
+   Container techswap-django-migrate-1 Waiting 
+   Container techswap-django-migrate-1 Exited 
+   Container techswap-reputation-worker-1 Starting 
+   Container techswap-django-2-1 Starting 
+   Container techswap-django-1-1 Starting 
+   Container techswap-reputation-worker-1 Started 
+   Container techswap-django-1-1 Started 
+   Container techswap-django-2-1 Started 
+  [20:25:26]     django-1: healthy
+  [20:25:26]     django-2: healthy
+  [20:25:26]     reputation-worker: healthy
+  [20:25:26] Restauración completa en 13 s (RTO medido)
+
+## 6. Verificación
+  GET /api/products/ → 200 · productos: 13
+  p-drp-antes-1796174710 (antes del backup)   → 200  (esperado 200: el dato VOLVIÓ)
+  p-drp-despues-1796174710 (después del backup) → 404  (esperado 404: perdido, dentro del RPO)
+
+## Tiempos
+  Restauración (script, de detener servicios a healthy): 13 s  ← RTO técnico medido
+  Desde el desastre hasta el servicio restaurado:       14 s
+  RPO: backup cada 1 h → como máximo 1 h de datos perdidos (aquí, lo creado después del backup).

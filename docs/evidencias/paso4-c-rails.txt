@@ -1,0 +1,118 @@
+# Prueba c) Rails caído (rails-1 y rails-2) — UTC
+inicio 2026-12-02T01:35:29Z · apagado 2026-12-02T01:35:49Z · encendido 2026-12-02T01:37:30Z · outbox vacío 2026-12-02T01:38:30Z · fin 2026-12-02T01:38:55Z
+
+## Sondas (catálogo cada 0,5 s; reseña cada 5 s): respuestas por código
+  catalogo HTTP 200: 365
+  resena HTTP 201: 36
+## Latencia de las reseñas (s): máx. y media
+  media 0.670 · máx 3.983 (n=36)
+
+## Reseñas creadas (201): 36 · eventos review:* aplicados en Rails: 0 → 36 (+36)
+   (igual número = ningún evento perdido ni duplicado)
+
+## Estado del circuit breaker (peor worker por réplica; 0 cerrado, 1 semiabierto, 2 abierto)
+{instance="django-1"} =>
+0 @[1796175329]
+0 @[1796175339]
+0 @[1796175349]
+0 @[1796175359]
+2 @[1796175369]
+2 @[1796175379]
+2 @[1796175389]
+2 @[1796175399]
+2 @[1796175409]
+2 @[1796175419]
+2 @[1796175429]
+2 @[1796175439]
+2 @[1796175449]
+2 @[1796175459]
+2 @[1796175469]
+2 @[1796175479]
+2 @[1796175489]
+2 @[1796175499]
+2 @[1796175509]
+2 @[1796175519]
+0 @[1796175529]
+{instance="django-2"} =>
+0 @[1796175329]
+0 @[1796175339]
+0 @[1796175349]
+0 @[1796175359]
+0 @[1796175369]
+0 @[1796175379]
+0 @[1796175389]
+2 @[1796175399]
+2 @[1796175409]
+2 @[1796175419]
+2 @[1796175429]
+2 @[1796175439]
+2 @[1796175449]
+2 @[1796175459]
+2 @[1796175469]
+2 @[1796175479]
+2 @[1796175489]
+2 @[1796175499]
+0 @[1796175509]
+0 @[1796175519]
+0 @[1796175529]
+{instance="reputation-worker"} =>
+0 @[1796175329]
+0 @[1796175339]
+0 @[1796175349]
+0 @[1796175359]
+0 @[1796175369]
+0 @[1796175379]
+2 @[1796175389]
+2 @[1796175399]
+2 @[1796175409]
+2 @[1796175419]
+2 @[1796175429]
+2 @[1796175439]
+2 @[1796175449]
+2 @[1796175459]
+2 @[1796175469]
+2 @[1796175479]
+2 @[1796175489]
+2 @[1796175499]
+0 @[1796175509]
+0 @[1796175519]
+0 @[1796175529]
+
+## Eventos pendientes en el outbox
+techswap_reputation_outbox_pending{instance="reputation-worker", job="reputation-worker"} =>
+0 @[1796175329]
+0 @[1796175339]
+0 @[1796175349]
+0 @[1796175359]
+2 @[1796175369]
+3 @[1796175379]
+5 @[1796175389]
+6 @[1796175399]
+8 @[1796175409]
+9 @[1796175419]
+11 @[1796175429]
+12 @[1796175439]
+14 @[1796175449]
+15 @[1796175459]
+15 @[1796175469]
+15 @[1796175479]
+15 @[1796175489]
+15 @[1796175499]
+0 @[1796175509]
+0 @[1796175519]
+0 @[1796175529]
+
+## Llamadas a Rails por resultado durante la prueba
+{result="ok"} => 20 @[1796175536.331]
+{result="error"} => 19 @[1796175536.331]
+{result="retry"} => 15 @[1796175536.331]
+{result="short_circuit"} => 7 @[1796175536.331]
+## Aperturas del breaker
+{instance="django-2", job="django"} => 5 @[1796175536.454]
+{instance="django-1", job="django"} => 6 @[1796175536.454]
+{instance="reputation-worker", job="reputation-worker"} => 2 @[1796175536.454]
+## Alertas durante la prueba
+{alertname="ReplicaCaida", alertstate="firing", instance="rails-2", job="rails", severity="critical"} => 1 @[1796175536.585]
+{alertname="ReplicaCaida", alertstate="firing", instance="rails-1", job="rails", severity="critical"} => 1 @[1796175536.585]
+{alertname="CircuitBreakerAbierto", alertstate="firing", instance="django-1", severity="warning"} => 1 @[1796175536.585]
+{alertname="CircuitBreakerAbierto", alertstate="firing", instance="django-2", severity="warning"} => 1 @[1796175536.585]

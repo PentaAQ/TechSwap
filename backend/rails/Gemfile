@@ -4,7 +4,6 @@ ruby "~> 3.3"
 
 gem "rails", "~> 7.1.5"
 gem "puma", ">= 5.0"
-gem "sqlite3", "~> 1.7"
 gem "bootsnap", ">= 1.4.4", require: false
 
 # JSON Web Tokens for the shared auth scheme with the Django service.
@@ -16,11 +15,20 @@ gem "bcrypt", "~> 3.1.7"
 # Cross-origin requests from the React frontend.
 gem "rack-cors"
 
+# Prometheus metrics (latency, req/s, status codes) exposed on /metrics.
+gem "prometheus-client", "~> 4.2", require: false
+
 # Load environment variables from .env in dev / test.
 gem "dotenv-rails", groups: %i[development test]
 
 group :development, :test do
+  gem "sqlite3", "~> 1.7"
   gem "byebug", platforms: %i[mri windows]
+end
+
+# PostgreSQL in production (DATABASE_URL).
+group :production do
+  gem "pg", "~> 1.5"
 end
 
 group :development do

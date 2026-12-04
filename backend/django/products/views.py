@@ -4,6 +4,7 @@ import time
 from datetime import date
 from decimal import Decimal
 
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework import status
@@ -11,7 +12,15 @@ from rest_framework.decorators import api_view
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
-from core.rails_client import apply_review_reputation, sync_seller_meta_on_products
+from core.cache import (
+    bump_products_version,
+    cache_get,
+    cache_set,
+    product_detail_key,
+    product_list_key,
+)
+from core.outbox import enqueue_reputation_event
+from core.rails_client import review_payload
 
 from .models import Product, Review
 from .serializers import (
@@ -70,8 +79,14 @@ def _filter_queryset(request) -> list[Product]:
 @api_view(["GET", "POST"])
 def product_list(request):
     if request.method == "GET":
-        products = _filter_queryset(request)
-        return Response(ProductSerializer(products, many=True).data)
+        # Cache-aside: la respuesta no depende del usuario, solo de los filtros.
+        key = product_list_key(request.query_params)
+        data = cache_get(key)
+        if data is None:
+            products = _filter_queryset(request)
+            data = ProductSerializer(products, many=True).data
+            cache_set(key, data)
+        return Response(data)
 
     user = getattr(request, "user", None)
     if not user or not getattr(user, "is_authenticated", False):
@@ -103,15 +118,22 @@ def product_list(request):
 
     created_at = write.validated_data.get("createdAt") or date.today()
     product = Product.objects.create(id=pid, created_at=created_at, **payload)
+    bump_products_version()
     return Response(ProductSerializer(product).data, status=status.HTTP_201_CREATED)
 
 
 @api_view(["GET", "PATCH", "DELETE"])
 def product_detail(request, pk: str):
-    product = get_object_or_404(Product, pk=pk)
-
     if request.method == "GET":
-        return Response(ProductSerializer(product).data)
+        # Cache-aside del detalle (un 404 no se guarda).
+        key = product_detail_key(pk)
+        data = cache_get(key)
+        if data is None:
+            data = ProductSerializer(get_object_or_404(Product, pk=pk)).data
+            cache_set(key, data)
+        return Response(data)
+
+    product = get_object_or_404(Product, pk=pk)
 
     user = getattr(request, "user", None)
     if not user or not getattr(user, "is_authenticated", False):
@@ -122,6 +144,7 @@ def product_detail(request, pk: str):
     if request.method == "DELETE":
         product.active = False
         product.save(update_fields=["active"])
+        bump_products_version()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     write = ProductWriteSerializer(data=request.data, partial=True)
@@ -154,6 +177,7 @@ def product_detail(request, pk: str):
     if "galleryUrls" in data:
         product.gallery_urls = data["galleryUrls"]
     product.save()
+    bump_products_version()
     return Response(ProductSerializer(product).data)
 
 
@@ -171,35 +195,28 @@ def review_list(request, pk: str):
     write = ReviewWriteSerializer(data=request.data)
     write.is_valid(raise_exception=True)
     payload = write.validated_data
-    review = Review.objects.create(
-        id=f"rv-{int(time.time() * 1000)}",
-        product=product,
-        reviewer_username=user.username,
-        rating=payload["rating"],
-        performance_score=payload["performanceScore"],
-        accuracy_score=payload["accuracyScore"],
-        comment=payload["comment"],
-        date=date.today(),
-    )
-
-    rails_payload = apply_review_reputation(
-        product.seller_username,
-        rating=payload["rating"],
-        performance=payload["performanceScore"],
-        accuracy=payload["accuracyScore"],
-    )
-    if rails_payload and rails_payload.get("reputation"):
-        seller_meta = {
-            "id": rails_payload.get("id", product.seller_id),
-            "username": rails_payload.get("username", product.seller_username),
-            "avatarUrl": rails_payload.get("avatarUrl", ""),
-            "trustBadges": rails_payload.get("trustBadges", []),
-            "fulfillmentRatePct": rails_payload["reputation"]["fulfillmentRatePct"],
-            "cancellationRatePct": rails_payload["reputation"]["cancellationRatePct"],
-            "technicalTrustScore": rails_payload["reputation"]["technicalTrustScore"],
-            "totalSales": rails_payload["reputation"]["totalSales"],
-            "memberSince": rails_payload.get("memberSince", ""),
-        }
-        sync_seller_meta_on_products(product.seller_username, seller_meta)
+    # Reseña + evento de reputación en la misma transacción (outbox). Tras el
+    # commit se envía a Rails; si Rails no está, queda pendiente y se reenvía.
+    with transaction.atomic():
+        review = Review.objects.create(
+            id=f"rv-{int(time.time() * 1000)}",
+            product=product,
+            reviewer_username=user.username,
+            rating=payload["rating"],
+            performance_score=payload["performanceScore"],
+            accuracy_score=payload["accuracyScore"],
+            comment=payload["comment"],
+            date=date.today(),
+        )
+        enqueue_reputation_event(
+            product.seller_username,
+            f"review:{review.id}",
+            review_payload(
+                rating=payload["rating"],
+                performance=payload["performanceScore"],
+                accuracy=payload["accuracyScore"],
+            ),
+        )
+        transaction.on_commit(bump_products_version)  # las reseñas se ven en el producto
 
     return Response(ReviewSerializer(review).data, status=status.HTTP_201_CREATED)

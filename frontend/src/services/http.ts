@@ -45,6 +45,7 @@ export interface RequestOptions {
   signal?: AbortSignal;
   skipAuth?: boolean;
   formData?: FormData;
+  headers?: Record<string, string>;
 }
 
 const ERROR_ES: Record<string, string> = {
@@ -77,6 +78,7 @@ export async function request<T>(baseUrl: string, path: string, options: Request
     const token = getAuthToken();
     if (token) headers.Authorization = `Bearer ${token}`;
   }
+  if (options.headers) Object.assign(headers, options.headers);
 
   const url = `${baseUrl.replace(/\/$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
   const res = await fetch(url, {

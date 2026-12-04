@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navbar } from "./components/layout/Navbar";
 import { MarketplaceView } from "./views/MarketplaceView";
 import { ProductDetailView } from "./views/ProductDetailView";
@@ -46,6 +46,14 @@ const AUTH_VIEWS: View[] = [
 
 function syncProductInList(list: Product[], updated: Product): Product[] {
   return list.map((item) => (item.id === updated.id ? updated : item));
+}
+
+// Clave para la cabecera Idempotency-Key. crypto.randomUUID solo existe en
+// contextos seguros (HTTPS o localhost); en http://IP se usa getRandomValues.
+function newIdempotencyKey(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function describeError(err: unknown): string {
@@ -253,19 +261,35 @@ export default function App() {
   // Action handlers — all delegate to the backend services.
   // ---------------------------------------------------------------------------
 
+  // Una clave de idempotencia por intento de compra de cada producto: un doble
+  // clic o un reintento tras un error de red reutiliza la misma clave, así que
+  // el backend no crea dos compras.
+  const purchaseKeys = useRef(new Map<string, string>());
+
   const handlePurchase = async (p: Product) => {
     if (!canPurchase(p, currentUser)) {
       setPurchaseNotice("No puedes completar esta compra.");
       return;
     }
+    let idempotencyKey = purchaseKeys.current.get(p.id);
+    if (!idempotencyKey) {
+      idempotencyKey = newIdempotencyKey();
+      purchaseKeys.current.set(p.id, idempotencyKey);
+    }
     try {
-      const tx = await djangoApi.createTransaction(p.id);
+      const tx = await djangoApi.createTransaction(p.id, idempotencyKey);
+      purchaseKeys.current.delete(p.id); // compra hecha: la próxima es otra compra
       setTransactions((prev) => [tx, ...prev]);
       // Refresh the catalog so the stock decrement is reflected for everyone.
       const fresh = await djangoApi.fetchProduct(p.id);
       updateProductEverywhere(fresh);
       goToView("transactions");
     } catch (err) {
+      // Error definitivo (4xx): descartar la clave. Error de red/5xx: conservarla
+      // para que el reintento sea idempotente.
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        purchaseKeys.current.delete(p.id);
+      }
       setPurchaseNotice(describeError(err));
     }
   };

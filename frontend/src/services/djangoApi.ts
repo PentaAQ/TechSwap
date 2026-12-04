@@ -141,11 +141,17 @@ export async function fetchTransactions(): Promise<Transaction[]> {
   return list.map(normalizeTransaction);
 }
 
-export async function createTransaction(productId: string): Promise<Transaction> {
+export async function createTransaction(
+  productId: string,
+  idempotencyKey?: string,
+): Promise<Transaction> {
   return normalizeTransaction(
     await request<Transaction>(BASE, "/api/transactions/", {
       method: "POST",
       body: { productId },
+      // Si el mismo POST se repite (doble clic o reintento), Django devuelve la
+      // misma transacción en lugar de crear otra compra.
+      headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
     }),
   );
 }

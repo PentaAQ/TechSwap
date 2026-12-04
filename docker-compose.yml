@@ -1,0 +1,594 @@
+# TechSwap – stack completo en contenedores.
+# Uso: cp .env.example .env  (y rellenar secretos)  →  docker compose up -d --build
+# Solo Nginx publica un puerto al host (80). Prometheus se publica únicamente en
+# 127.0.0.1:9090 (no accesible desde fuera del equipo).
+
+name: techswap
+
+# ---------------------------------------------------------------------------
+# Plantillas reutilizables (anclas YAML)
+# ---------------------------------------------------------------------------
+
+x-restart: &restart
+  restart: unless-stopped
+
+# Límites de recursos (ver README-DOCKER.md → "Límites de recursos").
+x-limits-app: &limits-app          # cada réplica de Django / Rails
+  deploy:
+    resources:
+      limits:
+        cpus: "1.0"
+        memory: 512M
+
+x-limits-exporter: &limits-exporter
+  deploy:
+    resources:
+      limits:
+        cpus: "0.25"
+        memory: 64M
+
+x-django-env: &django-env
+  DJANGO_DEBUG: "False"
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Falta DJANGO_SECRET_KEY en .env}
+  # django-1/django-2: Host con el que Prometheus pide /metrics.
+  DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:?Falta DJANGO_ALLOWED_HOSTS en .env},django-1,django-2
+  DATABASE_URL: postgres://${DJANGO_DB_USER}:${DJANGO_DB_PASSWORD:?Falta DJANGO_DB_PASSWORD en .env}@postgres:5432/${DJANGO_DB_NAME}
+  JWT_SHARED_SECRET: ${JWT_SHARED_SECRET:?Falta JWT_SHARED_SECRET en .env}
+  INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Falta INTERNAL_API_SECRET en .env}
+  # Django llama a Rails a través del gateway: balanceo + conmutación entre réplicas.
+  RAILS_URL: http://nginx
+  SERVE_MEDIA: "true"
+  CORS_ALLOW_ALL: "false"
+  CORS_ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:?Falta PUBLIC_ORIGIN en .env}
+  # Caché del catálogo (cache-aside, paso 4). TTL en segundos.
+  REDIS_URL: redis://:${REDIS_PASSWORD:?Falta REDIS_PASSWORD en .env}@redis:6379/0
+  PRODUCT_CACHE_TTL: "60"
+
+x-rails-env: &rails-env
+  RAILS_ENV: production
+  SECRET_KEY_BASE: ${SECRET_KEY_BASE:?Falta SECRET_KEY_BASE en .env}
+  DATABASE_URL: postgres://${RAILS_DB_USER}:${RAILS_DB_PASSWORD:?Falta RAILS_DB_PASSWORD en .env}@postgres:5432/${RAILS_DB_NAME}
+  JWT_SHARED_SECRET: ${JWT_SHARED_SECRET:?Falta JWT_SHARED_SECRET en .env}
+  INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:?Falta INTERNAL_API_SECRET en .env}
+  RAILS_MAX_THREADS: "5"
+  RAILS_ALLOW_ALL_HOSTS: ${RAILS_ALLOW_ALL_HOSTS:-true}
+  CORS_ALLOW_ALL: "false"
+  CORS_ORIGINS: ${PUBLIC_ORIGIN:?Falta PUBLIC_ORIGIN en .env}
+
+# Réplica de Django (django-1, django-2)
+x-django-replica: &django-replica
+  <<: [*restart, *limits-app]
+  image: techswap-django:latest
+  pull_policy: never
+  environment:
+    <<: *django-env
+    # Métricas de los 3 workers de gunicorn agregadas en un directorio compartido.
+    PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus
+  tmpfs:
+    - /tmp/prometheus:uid=1000,gid=1000,mode=0755
+  volumes:
+    - django-media:/app/media
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/', timeout=4).status == 200 else 1)"]
+    interval: 15s
+    timeout: 5s
+    start_period: 20s
+    retries: 3
+  depends_on:
+    postgres:
+      condition: service_healthy
+    django-migrate:
+      condition: service_completed_successfully
+
+# Réplica de Rails (rails-1, rails-2)
+x-rails-replica: &rails-replica
+  <<: [*restart, *limits-app]
+  image: techswap-rails:latest
+  pull_policy: never
+  environment: *rails-env
+  healthcheck:
+    test: ["CMD", "ruby", "-rnet/http", "-e", "exit(Net::HTTP.get_response(URI('http://127.0.0.1:3001/health')).is_a?(Net::HTTPSuccess) ? 0 : 1)"]
+    interval: 15s
+    timeout: 5s
+    start_period: 30s
+    retries: 3
+  depends_on:
+    postgres:
+      condition: service_healthy
+    rails-migrate:
+      condition: service_completed_successfully
+
+services:
+  # =========================================================================
+  # APLICACIÓN
+  # =========================================================================
+
+  # Gateway: único punto de entrada (redes pública + privada + monitoreo)
+  nginx:
+    <<: *restart
+    image: nginx:1.28-alpine
+    ports:
+      - "${HTTP_PORT:-80}:80"          # 8080 (stub_status) NO se publica
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks: [publica, privada, monitoreo]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/nginx-health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+    depends_on:
+      frontend:
+        condition: service_healthy
+      django-1:
+        condition: service_healthy
+      django-2:
+        condition: service_healthy
+      rails-1:
+        condition: service_healthy
+      rails-2:
+        condition: service_healthy
+      grafana:
+        condition: service_healthy
+
+  # Frontend (build de Vite servido por Nginx)
+  frontend:
+    <<: *restart
+    build:
+      context: ./frontend
+      args:
+        VITE_DJANGO_URL: ""
+        VITE_RAILS_URL: ""
+    image: techswap-frontend:latest
+    networks:
+      privada:
+        ipv4_address: 172.28.0.30
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  # Django: migración única + 2 réplicas
+  django-migrate:
+    build: ./backend/django
+    image: techswap-django:latest
+    environment: *django-env
+    networks: [privada]
+    restart: "no"
+    # migrate siempre; seed_db solo si la BD no tiene productos (seed_db borra datos).
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        python manage.py migrate --noinput
+        if python manage.py shell -c "import sys; from products.models import Product; sys.exit(0 if Product.objects.exists() else 1)"; then
+          echo "Django: ya hay datos, se omite seed_db"
+        else
+          python manage.py seed_db
+        fi
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # IP fijas en "privada": Nginx las usa en sus upstreams (infra/nginx/nginx.conf).
+  # Además están en "monitoreo" para que Prometheus lea su /metrics.
+  django-1:
+    <<: *django-replica
+    hostname: django-1
+    networks:
+      privada:
+        ipv4_address: 172.28.0.11
+      monitoreo: {}
+
+  django-2:
+    <<: *django-replica
+    hostname: django-2
+    networks:
+      privada:
+        ipv4_address: 172.28.0.12
+      monitoreo: {}
+
+  # Rails: migración única + 2 réplicas
+  rails-migrate:
+    build: ./backend/rails
+    image: techswap-rails:latest
+    environment: *rails-env
+    networks: [privada]
+    restart: "no"
+    # db:migrate siempre; db:seed solo si no hay usuarios (db:seed borra foro y solicitudes).
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        bin/rails db:migrate
+        if bin/rails runner "exit(User.exists? ? 0 : 1)"; then
+          echo "Rails: ya hay datos, se omite db:seed"
+        else
+          bin/rails db:seed
+        fi
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Outbox transaccional: reenvía cada 60 s los eventos de reputación que no
+  # llegaron a Rails (seguro gracias al eventId). Métricas en :9200.
+  reputation-worker:
+    <<: *restart
+    image: techswap-django:latest
+    pull_policy: never
+    environment: *django-env
+    command: ["python", "manage.py", "retry_reputation_events", "--loop", "--interval", "60", "--metrics-port", "9200"]
+    networks: [privada, monitoreo]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9200/metrics', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      postgres:
+        condition: service_healthy
+      django-migrate:
+        condition: service_completed_successfully
+
+  rails-1:
+    <<: *rails-replica
+    hostname: rails-1
+    networks:
+      privada:
+        ipv4_address: 172.28.0.21
+      monitoreo: {}
+
+  rails-2:
+    <<: *rails-replica
+    hostname: rails-2
+    networks:
+      privada:
+        ipv4_address: 172.28.0.22
+      monitoreo: {}
+
+  # =========================================================================
+  # DATOS
+  # =========================================================================
+  postgres:
+    <<: *restart
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Falta POSTGRES_PASSWORD en .env}
+      POSTGRES_DB: postgres
+      # Usadas por infra/postgres/init/01-create-databases.sh (solo en el primer arranque)
+      DJANGO_DB_NAME: ${DJANGO_DB_NAME}
+      DJANGO_DB_USER: ${DJANGO_DB_USER}
+      DJANGO_DB_PASSWORD: ${DJANGO_DB_PASSWORD}
+      RAILS_DB_NAME: ${RAILS_DB_NAME}
+      RAILS_DB_USER: ${RAILS_DB_USER}
+      RAILS_DB_PASSWORD: ${RAILS_DB_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    networks: [privada]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+  # Redis: caché del catálogo de Django (cache-aside).
+  # maxmemory + allkeys-lru: la caché nunca supera 200 MB (bulkhead dentro del
+  # límite de 256 MB del contenedor); al llenarse descarta las claves menos usadas.
+  redis:
+    <<: *restart
+    image: redis:7-alpine
+    command: ["sh", "-c", "exec redis-server --appendonly yes --maxmemory 200mb --maxmemory-policy allkeys-lru --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Falta REDIS_PASSWORD en .env}
+    volumes:
+      - redis-data:/data
+    networks: [privada]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256M
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      start_period: 5s
+      retries: 5
+
+  # Backups de las 2 bases: pg_dump comprimido cada hora, últimos 7 por base,
+  # en el volumen "backups". Backup manual:
+  #   docker compose exec backup /scripts/backup.sh
+  # Restauración: infra/backup/restore.sh <django|rails> [archivo|latest]
+  backup:
+    <<: *restart
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/scripts/backup.sh", "--loop"]
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Falta POSTGRES_PASSWORD en .env}
+      BACKUP_DATABASES: ${DJANGO_DB_NAME} ${RAILS_DB_NAME}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-3600}
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+    volumes:
+      - ./infra/backup:/scripts:ro
+      - backups:/backups
+      - backup-metrics:/metrics      # lo lee node-exporter (textfile collector)
+    networks: [privada]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    healthcheck:
+      # Sano si existe un backup de menos de 2 intervalos (+10 min de margen).
+      test: ["CMD-SHELL", "find /backups -name '*.dump' -mmin -$$(( BACKUP_INTERVAL_SECONDS * 2 / 60 + 10 )) | grep -q ."]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # =========================================================================
+  # MONITOREO (red "monitoreo", internal: true)
+  # =========================================================================
+
+  prometheus:
+    <<: *restart
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=2GB
+      - --web.enable-lifecycle
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    # "admin" solo existe para publicar 9090 en 127.0.0.1 (la red monitoreo es interna).
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks: [monitoreo, admin]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  grafana:
+    <<: *restart
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Falta GRAFANA_ADMIN_PASSWORD en .env}
+      # Servido por Nginx en /grafana/
+      GF_SERVER_ROOT_URL: ${PUBLIC_ORIGIN}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/techswap-overview.json
+      # Red interna sin internet: sin plugins remotos ni chequeo de versiones.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      monitoreo:
+        ipv4_address: 172.29.0.10    # usada por el upstream grafana_app de Nginx
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/grafana/api/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      prometheus:
+        condition: service_healthy
+
+  # CPU, memoria y red por contenedor (lee cgroups y la API de Docker).
+  # v0.61: las versiones antiguas (gcr.io, v0.52) no reconocen los contenedores
+  # cuando Docker 29 usa el image store de containerd.
+  cadvisor:
+    <<: *restart
+    image: ghcr.io/google/cadvisor:v0.61.1
+    privileged: true
+    devices:
+      - /dev/kmsg:/dev/kmsg
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=5s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.service,com.docker.compose.project
+      - --disable_metrics=percpu,sched,tcp,udp,disk,diskIO,hugetlb,referenced_memory,cpu_topology,resctrl,process
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    networks: [monitoreo]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  # Métricas del host Docker (en Colima: la VM Linux; en la nube: la VM).
+  node-exporter:
+    <<: [*restart, *limits-exporter]
+    image: prom/node-exporter:v1.9.1
+    command:
+      - --path.rootfs=/host
+      # Métricas que escribe el servicio backup (antigüedad del último backup).
+      - --collector.textfile.directory=/textfile
+    pid: host
+    volumes:
+      - /:/host:ro
+      - backup-metrics:/textfile:ro
+    networks: [monitoreo]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/metrics"]
+      interval: 15s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+
+  # Conexiones y peticiones de Nginx vía stub_status (puerto interno 8080).
+  nginx-exporter:
+    <<: [*restart, *limits-exporter]
+    build: ./infra/nginx-exporter
+    image: techswap-nginx-exporter:latest
+    command:
+      - --nginx.scrape-uri=http://nginx:8080/stub_status
+    networks: [monitoreo]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9113/metrics"]
+      interval: 15s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+    depends_on:
+      nginx:
+        condition: service_healthy
+
+  # Conexiones, tamaño de las bases, transacciones de PostgreSQL.
+  postgres-exporter:
+    <<: [*restart, *limits-exporter]
+    image: prometheuscommunity/postgres-exporter:v0.17.1
+    environment:
+      DATA_SOURCE_URI: postgres:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: postgres
+      DATA_SOURCE_PASS: ${POSTGRES_PASSWORD:?Falta POSTGRES_PASSWORD en .env}
+    networks: [privada, monitoreo]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9187/metrics"]
+      interval: 15s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Memoria, clientes y comandos de Redis.
+  redis-exporter:
+    <<: [*restart, *limits-exporter]
+    image: oliver006/redis_exporter:v1.74.0-alpine
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Falta REDIS_PASSWORD en .env}
+    networks: [privada, monitoreo]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9121/metrics"]
+      interval: 15s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # =========================================================================
+  # PRUEBA DE CARGA (solo con --profile loadtest; no arranca con "up")
+  # =========================================================================
+  k6:
+    image: grafana/k6:1.1.0
+    profiles: [loadtest]
+    # Entra por la red pública, como un cliente externo, contra el gateway.
+    networks: [publica]
+    environment:
+      BASE_URL: http://nginx
+    volumes:
+      - ./infra/loadtest:/scripts:ro
+      - ./docs/evidencias:/resultados
+
+networks:
+  # Única red con salida al host para la app: solo Nginx (y k6 en las pruebas).
+  publica:
+    driver: bridge
+  # Sin acceso hacia/desde fuera de Docker.
+  # .2–.127: IP fijas (réplicas y frontend). .128–.254: IP automáticas del resto,
+  # así un contenedor nuevo nunca ocupa la IP de una réplica detenida.
+  privada:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+          ip_range: 172.28.0.128/25
+          gateway: 172.28.0.1
+  # Prometheus, Grafana y exporters. Interna: sin salida a internet.
+  # stub_status de Nginx solo acepta conexiones de esta subred.
+  monitoreo:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.0.0/24
+          ip_range: 172.29.0.128/25
+          gateway: 172.29.0.1
+  # Solo para publicar Prometheus en 127.0.0.1:9090.
+  admin:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
+  django-media:
+  prometheus-data:
+  grafana-data:
+  # Backups en un volumen aparte de los datos (en la nube: copiar a otra región).
+  backups:
+  backup-metrics:

@@ -1,0 +1,4 @@
+inicio 2026-12-02T00:59:50Z
+django-1 apagado 2026-12-02T01:02:06Z
+django-1 encendido 2026-12-02T01:03:08Z
+fin 2026-12-02T01:03:52Z

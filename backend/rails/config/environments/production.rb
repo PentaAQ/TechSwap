@@ -10,6 +10,12 @@ Rails.application.configure do
   config.log_level = :info
   config.log_tags = [:request_id]
 
+  # Log to STDOUT so container platforms (docker logs) can collect it.
+  config.logger = ActiveSupport::TaggedLogging.new(ActiveSupport::Logger.new($stdout))
+
+  # Accept any Host header only when explicitly requested.
+  config.hosts.clear if ENV["RAILS_ALLOW_ALL_HOSTS"] == "true"
+
   config.active_support.deprecation = :notify
   config.active_support.disallowed_deprecation = :log
   config.active_support.disallowed_deprecation_warnings = []

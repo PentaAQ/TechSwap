@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from datetime import date, timedelta
 
+from django.db import IntegrityError
 from django.db import transaction as db_transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
@@ -12,7 +13,9 @@ from rest_framework.decorators import api_view
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from core.rails_client import record_refund, record_sale_completed, sync_seller_meta_on_products
+from core.cache import bump_products_version
+from core.outbox import enqueue_reputation_event
+from core.rails_client import refund_payload, sale_completed_payload
 from products.models import Product
 
 from .models import Transaction
@@ -35,9 +38,10 @@ from .state import (
 
 
 def _relative_media_url(url: str) -> str:
-    for prefix in ("http://localhost:8000", "http://127.0.0.1:8000"):
-        if url.startswith(prefix + "/media/"):
-            return url[len(prefix) :]
+    # Strip scheme + host from any absolute /media/ URL, whatever the domain.
+    idx = url.find("/media/")
+    if idx > 0 and url.startswith(("http://", "https://")):
+        return url[idx:]
     return url
 
 
@@ -48,38 +52,26 @@ def _require_user(request):
     return user
 
 
-def _apply_sale_reputation(seller_username: str) -> None:
-    payload = record_sale_completed(seller_username)
-    if payload and payload.get("reputation"):
-        seller_meta = {
-            "id": payload.get("id", ""),
-            "username": payload.get("username", seller_username),
-            "avatarUrl": payload.get("avatarUrl", ""),
-            "trustBadges": payload.get("trustBadges", []),
-            "fulfillmentRatePct": payload["reputation"]["fulfillmentRatePct"],
-            "cancellationRatePct": payload["reputation"]["cancellationRatePct"],
-            "technicalTrustScore": payload["reputation"]["technicalTrustScore"],
-            "totalSales": payload["reputation"]["totalSales"],
-            "memberSince": payload.get("memberSince", ""),
-        }
-        sync_seller_meta_on_products(seller_username, seller_meta)
+IDEMPOTENCY_HEADER = "Idempotency-Key"
+MAX_IDEMPOTENCY_KEY_LEN = 64
 
 
-def _apply_refund_reputation(seller_username: str) -> None:
-    payload = record_refund(seller_username)
-    if payload and payload.get("reputation"):
-        seller_meta = {
-            "id": payload.get("id", ""),
-            "username": payload.get("username", seller_username),
-            "avatarUrl": payload.get("avatarUrl", ""),
-            "trustBadges": payload.get("trustBadges", []),
-            "fulfillmentRatePct": payload["reputation"]["fulfillmentRatePct"],
-            "cancellationRatePct": payload["reputation"]["cancellationRatePct"],
-            "technicalTrustScore": payload["reputation"]["technicalTrustScore"],
-            "totalSales": payload["reputation"]["totalSales"],
-            "memberSince": payload.get("memberSince", ""),
-        }
-        sync_seller_meta_on_products(seller_username, seller_meta)
+def _idempotent_replay(user, key: str, product_id: str):
+    """Si ya existe una transacción del comprador con esta clave, devuelve la
+    misma respuesta (201) en lugar de crear otra compra."""
+    existing = Transaction.objects.filter(
+        buyer_username=user.username, idempotency_key=key
+    ).first()
+    if existing is None:
+        return None
+    if existing.product_id != product_id:
+        return Response(
+            {"detail": "La Idempotency-Key ya se usó para otra compra."},
+            status=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
+    response = Response(TransactionSerializer(existing).data, status=status.HTTP_201_CREATED)
+    response["Idempotent-Replayed"] = "true"
+    return response
 
 
 @api_view(["GET", "POST"])
@@ -98,6 +90,16 @@ def transaction_list(request):
     payload = CreateTransactionSerializer(data=request.data)
     payload.is_valid(raise_exception=True)
     product_id = payload.validated_data["productId"]
+
+    # Idempotencia: un POST repetido con la misma clave no crea otra compra.
+    idem_key = (request.headers.get(IDEMPOTENCY_HEADER) or "").strip() or None
+    if idem_key is not None:
+        if len(idem_key) > MAX_IDEMPOTENCY_KEY_LEN:
+            raise ValidationError(f"{IDEMPOTENCY_HEADER} admite como máximo 64 caracteres.")
+        replay = _idempotent_replay(user, idem_key, product_id)
+        if replay is not None:
+            return replay
+
     product = get_object_or_404(Product, pk=product_id)
 
     if not product.active or product.stock <= 0:
@@ -105,24 +107,35 @@ def transaction_list(request):
     if product.seller_username == user.username:
         raise ValidationError("No puedes comprar tu propia publicación.")
 
-    with db_transaction.atomic():
-        product.stock = max(0, product.stock - 1)
-        if product.stock == 0:
-            product.active = False
-        product.save(update_fields=["stock", "active"])
+    try:
+        with db_transaction.atomic():
+            product.stock = max(0, product.stock - 1)
+            if product.stock == 0:
+                product.active = False
+            product.save(update_fields=["stock", "active"])
 
-        tx = Transaction.objects.create(
-            id=f"tx-{int(time.time() * 1000)}",
-            product_id=product.id,
-            product_title=product.title,
-            product_thumbnail_url=_relative_media_url(product.thumbnail_url),
-            amount=product.price,
-            buyer_username=user.username,
-            seller_username=product.seller_username,
-            current_status="Escrow Held",
-            steps=initial_steps(initiated=True),
-            created_at=date.today(),
-        )
+            tx = Transaction.objects.create(
+                id=f"tx-{int(time.time() * 1000)}",
+                product_id=product.id,
+                product_title=product.title,
+                product_thumbnail_url=_relative_media_url(product.thumbnail_url),
+                amount=product.price,
+                buyer_username=user.username,
+                seller_username=product.seller_username,
+                current_status="Escrow Held",
+                steps=initial_steps(initiated=True),
+                created_at=date.today(),
+                idempotency_key=idem_key,
+            )
+            db_transaction.on_commit(bump_products_version)  # cambió el stock
+    except IntegrityError:
+        # Dos POST simultáneos con la misma clave: el índice único hizo fallar a
+        # este (y se revirtió su descuento de stock). Devolvemos el que ganó.
+        if idem_key is not None:
+            replay = _idempotent_replay(user, idem_key, product_id)
+            if replay is not None:
+                return replay
+        raise
 
     return Response(TransactionSerializer(tx).data, status=status.HTTP_201_CREATED)
 
@@ -194,10 +207,15 @@ def transaction_verify(request, pk: str):
                 code="verification_pending",
             )
 
-    tx.current_status = "Released"
-    tx.steps = mark_verification_passed(mark_released(tx.steps))
-    tx.save()
-    _apply_sale_reputation(tx.seller_username)
+    # Liberación + evento "venta completada" en la misma transacción (outbox).
+    with db_transaction.atomic():
+        tx.current_status = "Released"
+        tx.steps = mark_verification_passed(mark_released(tx.steps))
+        tx.save()
+        enqueue_reputation_event(
+            tx.seller_username, f"sale_completed:{tx.id}", sale_completed_payload()
+        )
+        db_transaction.on_commit(bump_products_version)  # cambia la reputación visible
     return Response(TransactionSerializer(tx).data)
 
 
@@ -216,12 +234,15 @@ def transaction_dispute(request, pk: str):
     payload.is_valid(raise_exception=True)
     reason = payload.validated_data["reason"]
 
-    tx.dispute_reason = reason
-    tx.steps = append_dispute(tx.steps, reason)
-    tx.current_status = "Refunded"
-    tx.steps = append_refund(tx.steps)
-    tx.save()
-    _apply_refund_reputation(tx.seller_username)
+    # Disputa/reembolso + evento "refund" en la misma transacción (outbox).
+    with db_transaction.atomic():
+        tx.dispute_reason = reason
+        tx.steps = append_dispute(tx.steps, reason)
+        tx.current_status = "Refunded"
+        tx.steps = append_refund(tx.steps)
+        tx.save()
+        enqueue_reputation_event(tx.seller_username, f"refund:{tx.id}", refund_payload())
+        db_transaction.on_commit(bump_products_version)  # cambia la reputación visible
     return Response(TransactionSerializer(tx).data)
 
 

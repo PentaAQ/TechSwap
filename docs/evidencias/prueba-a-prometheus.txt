@@ -1,0 +1,37 @@
+# Métricas de Prometheus durante prueba-a (ventana 241s que termina en 00:53:27Z)
+
+## Peticiones atendidas por réplica (total en la ventana)
+{instance="django-1"} => 5327 @[1796172807]
+{instance="rails-1"} => 3272 @[1796172807]
+
+## p95 de latencia medido en el servidor, por backend (s)
+{} => 0.009954078609520049 @[1796172807]
+{} => 1.8107159245911781 @[1796172807]
+
+## CPU máxima por contenedor (% de su límite, muestras de 1 min)
+{service="postgres"} => 2 @[1796172807]
+{service="rails-1"} => 100 @[1796172807]
+{service="django-1"} => 12 @[1796172807]
+{service="nginx"} => 2 @[1796172807]
+
+## Memoria máxima por contenedor (MiB)
+{service="django-1"} => 175 @[1796172807]
+{service="django-2"} => 152 @[1796172807]
+{service="nginx"} => 6 @[1796172807]
+{service="postgres"} => 42 @[1796172807]
+{service="rails-1"} => 91 @[1796172807]
+{service="rails-2"} => 81 @[1796172807]
+
+## Respuestas 5xx en la ventana
+{} => 0 @[1796172807]
+{} => 0 @[1796172807]
+
+## Alertas que llegaron a firing en la ventana
+{alertname="ReplicaCaida", alertstate="firing", instance="django-2", job="django", severity="critical"} => 1 @[1796172807]
+{alertname="ReplicaCaida", alertstate="firing", instance="rails-2", job="rails", severity="critical"} => 1 @[1796172807]
+
+## Disponibilidad de réplicas (fracción del tiempo con up=1)
+{instance="django-1", job="django"} => 1 @[1796172807]
+{instance="rails-1", job="rails"} => 0.9791666666666666 @[1796172807]
+{instance="django-2", job="django"} => 0 @[1796172807]
+{instance="rails-2", job="rails"} => 0 @[1796172807]

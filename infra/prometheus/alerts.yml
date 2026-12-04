@@ -1,0 +1,139 @@
+# TechSwap – reglas de alerta.
+# Se ven en Prometheus (http://127.0.0.1:9090/alerts) y en el panel
+# "Alertas activas" del dashboard de Grafana. No hay Alertmanager: no se envían
+# notificaciones (correo/Slack), solo se evalúan y muestran.
+
+groups:
+  - name: techswap-disponibilidad
+    rules:
+      - alert: ReplicaCaida
+        expr: up{job=~"django|rails"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Réplica {{ $labels.instance }} caída"
+          description: "Prometheus no puede raspar {{ $labels.instance }} ({{ $labels.job }}) desde hace más de 30 s. Nginx está enviando todo el tráfico a la otra réplica."
+
+      - alert: ExporterCaido
+        expr: up{job=~"nginx|cadvisor|node|postgres|redis|reputation-worker"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Exporter {{ $labels.job }} sin datos"
+          description: "El target {{ $labels.instance }} ({{ $labels.job }}) no responde desde hace 1 minuto."
+
+  - name: techswap-recursos
+    rules:
+      # CPU usada / CPU límite (cpus del compose). Solo contenedores con límite.
+      - alert: CPUAltaContenedor
+        expr: |
+          sum by (service) (rate(container_cpu_usage_seconds_total{service!=""}[1m]))
+            /
+          (max by (service) (container_spec_cpu_quota{service!=""} > 0)
+             / max by (service) (container_spec_cpu_period{service!=""}))
+          > 0.80
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU de {{ $labels.service }} sobre el 80 %"
+          description: "{{ $labels.service }} usa {{ $value | humanizePercentage }} de su límite de CPU desde hace 2 minutos."
+
+      # Memoria en uso (working set) / límite de memoria del compose.
+      - alert: MemoriaAltaContenedor
+        expr: |
+          max by (service) (container_memory_working_set_bytes{service!=""})
+            /
+          max by (service) (container_spec_memory_limit_bytes{service!=""} > 0)
+          > 0.85
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Memoria de {{ $labels.service }} sobre el 85 % del límite"
+          description: "{{ $labels.service }} usa {{ $value | humanizePercentage }} de su límite de memoria."
+
+  - name: techswap-resiliencia
+    rules:
+      # Peor estado de los breakers (cada worker de gunicorn tiene el suyo): 2 = abierto.
+      - alert: CircuitBreakerAbierto
+        expr: max by (instance) (techswap_rails_circuit_state{job="django"}) == 2
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Circuit breaker hacia Rails abierto en {{ $labels.instance }}"
+          description: "Django dejó de llamar a Rails tras fallos seguidos. Los eventos de reputación quedan en el outbox."
+
+      - alert: OutboxReputacionAtascado
+        expr: techswap_reputation_outbox_pending > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} eventos de reputación pendientes hace más de 10 min"
+          description: "Rails no está recibiendo los eventos. Revisar rails-1/rails-2 y el log de reputation-worker."
+
+      - alert: RedisCaido
+        expr: redis_up == 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis caído: el catálogo se sirve desde PostgreSQL (sin caché)"
+          description: "La tienda sigue funcionando, pero más lenta y con más carga en PostgreSQL."
+
+  - name: techswap-backups
+    rules:
+      # Backup cada 1 h: se alerta si el último correcto tiene más de 2 h (+10 min).
+      - alert: BackupAntiguo
+        expr: time() - techswap_backup_last_success_timestamp_seconds > 2 * 3600 + 600
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "El último backup de {{ $labels.database }} es demasiado antiguo"
+          description: "Hace {{ $value | humanizeDuration }} que no hay un backup correcto (RPO objetivo: 1 h)."
+
+      - alert: BackupFallido
+        expr: techswap_backup_last_run_success == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Falló el último backup de {{ $labels.database }}"
+          description: "Revisar: docker compose logs backup"
+
+      - alert: BackupSinMetricas
+        expr: absent(techswap_backup_last_success_timestamp_seconds)
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No hay métricas de backup"
+          description: "El servicio backup no está escribiendo /metrics/backup.prom o node-exporter no lo lee."
+
+  - name: techswap-errores
+    rules:
+      # % de respuestas 5xx por réplica (Django y Rails).
+      - alert: TasaErrores5xxAlta
+        expr: |
+          (
+            sum by (job, instance) (rate(django_http_responses_total_by_status_total{status=~"5.."}[2m]))
+              /
+            sum by (job, instance) (rate(django_http_responses_total_by_status_total[2m]))
+          ) > 0.05
+          or
+          (
+            sum by (job, instance) (rate(http_server_requests_total{code=~"5.."}[2m]))
+              /
+            sum by (job, instance) (rate(http_server_requests_total[2m]))
+          ) > 0.05
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Más del 5 % de errores 5xx en {{ $labels.instance }}"
+          description: "{{ $labels.instance }} devuelve {{ $value | humanizePercentage }} de respuestas 5xx (últimos 2 min)."

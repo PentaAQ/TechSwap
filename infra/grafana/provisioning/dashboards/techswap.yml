@@ -1,0 +1,12 @@
+# Carga los dashboards JSON versionados en infra/grafana/dashboards/.
+apiVersion: 1
+
+providers:
+  - name: techswap
+    folder: TechSwap
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

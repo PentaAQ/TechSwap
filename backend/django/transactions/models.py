@@ -8,6 +8,7 @@ relationally. This keeps the API output a perfect 1:1 with the existing
 from __future__ import annotations
 
 from django.db import models
+from django.db.models import Q
 
 
 STATUS_CHOICES = (
@@ -38,9 +39,19 @@ class Transaction(models.Model):
     review_submitted = models.BooleanField(default=False)
     verification_deadline = models.DateTimeField(null=True, blank=True)
     created_at = models.DateField()
+    # Cabecera Idempotency-Key del POST que creó la transacción (paso 4).
+    idempotency_key = models.CharField(max_length=64, null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            # Un mismo comprador no puede crear dos transacciones con la misma clave.
+            models.UniqueConstraint(
+                fields=["buyer_username", "idempotency_key"],
+                condition=Q(idempotency_key__isnull=False),
+                name="uniq_tx_idempotency_per_buyer",
+            )
+        ]
 
     def __str__(self) -> str:
         return f"{self.id} · {self.product_title} ({self.current_status})"

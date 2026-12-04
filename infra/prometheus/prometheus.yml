@@ -1,0 +1,99 @@
+# TechSwap – configuración de Prometheus.
+# Retención (7 días) y otros flags: ver el servicio "prometheus" en docker-compose.yml.
+
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+  external_labels:
+    proyecto: techswap
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # Prometheus a sí mismo.
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # Réplicas de Django: /metrics de django-prometheus (gunicorn multiproceso).
+  # Se raspa cada réplica por nombre: si se apaga, el DNS falla y up = 0.
+  - job_name: django
+    scrape_interval: 5s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["django-1:8000", "django-2:8000"]
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: "([^:]+):.*"
+        target_label: instance
+        replacement: "$1"
+
+  # Réplicas de Rails: /metrics del middleware de prometheus-client.
+  - job_name: rails
+    scrape_interval: 5s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["rails-1:3001", "rails-2:3001"]
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: "([^:]+):.*"
+        target_label: instance
+        replacement: "$1"
+
+  # Worker del outbox: eventos de reputación pendientes y su circuit breaker.
+  - job_name: reputation-worker
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["reputation-worker:9200"]
+    relabel_configs:
+      - target_label: instance
+        replacement: reputation-worker
+
+  # Gateway: conexiones y peticiones totales (stub_status).
+  - job_name: nginx
+    static_configs:
+      - targets: ["nginx-exporter:9113"]
+    relabel_configs:
+      - target_label: instance
+        replacement: nginx
+
+  # CPU, memoria y red por contenedor.
+  - job_name: cadvisor
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["cadvisor:8080"]
+    metric_relabel_configs:
+      # Etiqueta corta "service" (django-1, rails-2, postgres...) a partir de la
+      # etiqueta de Docker Compose.
+      - source_labels: [container_label_com_docker_compose_service]
+        target_label: service
+      # Solo contenedores del proyecto techswap (descarta cgroups del sistema).
+      - source_labels: [container_label_com_docker_compose_project]
+        regex: techswap
+        action: keep
+      # Quita etiquetas largas que no se usan.
+      - regex: "container_label_(?:com_docker_compose_(?:config_hash|depends_on|image|version|oneoff|container_number|project_working_dir|project_config_files|replace)|org_opencontainers_.*|maintainer)"
+        action: labeldrop
+
+  # Métricas del host (en Colima, la VM Linux donde corre Docker).
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+    relabel_configs:
+      - target_label: instance
+        replacement: host-docker
+
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+    relabel_configs:
+      - target_label: instance
+        replacement: postgres
+
+  - job_name: redis
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+    relabel_configs:
+      - target_label: instance
+        replacement: redis

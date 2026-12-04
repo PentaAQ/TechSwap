@@ -1,0 +1,15 @@
+# Prueba b) Redis caído 90 s durante la carga
+## Respuestas 5xx de Django en toda la prueba
+{} => 0 @[1796175323]
+## Caché vista desde Django durante la caída (error = se leyó de PostgreSQL)
+{result="miss"} => 0 @[1796175247]
+{result="hit"} => 0 @[1796175247]
+{result="error"} => 3213 @[1796175247]
+## p95 del catálogo en Django: antes de la caída / durante la caída (s)
+{} => 0.009578108941418294 @[1796175157]
+{} => 0.009999836099111089 @[1796175247]
+## Transacciones/s en PostgreSQL (techswap_products): antes / durante la caída
+{datid="16385", datname="techswap_products", instance="postgres", job="postgres"} => 0.6 @[1796175157]
+{datid="16385", datname="techswap_products", instance="postgres", job="postgres"} => 68.6 @[1796175247]
+## Alerta RedisCaido
+{alertname="RedisCaido", alertstate="firing", instance="redis", job="redis", severity="warning"} => 1 @[1796175323]
