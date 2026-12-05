@@ -1,0 +1,33 @@
+# TechSwap – ajustes de PRODUCCIÓN (VM de Azure, paso 5).
+# Se combina con docker-compose.yml; no lo reemplaza:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# En la VM no hace falta escribir los -f: el .env de producción define
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+# así que cualquier "docker compose ..." (y restore.sh) usa los dos archivos.
+#
+# Lo que ya viene de docker-compose.yml y NO cambia aquí:
+#   - restart: unless-stopped en todos los servicios de larga duración;
+#   - los mismos límites de CPU y memoria (réplicas 1 CPU / 512 MB, etc.);
+#   - un solo puerto público (80, Nginx) y Prometheus solo en 127.0.0.1:9090;
+#   - k6 solo con --profile loadtest (no arranca con "up").
+# La rotación de logs de Docker se configura en la VM (infra/deploy/setup-vm.sh).
+
+services:
+  # Backups: además del volumen local, copia cada backup a Azure Blob Storage
+  # (otra región). Necesita curl (imagen propia) y salida a internet: la red
+  # "privada" es interna, así que se le suma la red "salida-backup".
+  backup:
+    build: ./infra/backup
+    image: techswap-backup:latest
+    pull_policy: never
+    environment:
+      AZURE_BACKUP_CONTAINER_URL: ${AZURE_BACKUP_CONTAINER_URL:-}
+      AZURE_BACKUP_SAS: ${AZURE_BACKUP_SAS:-}
+      BACKUP_BLOB_PREFIX: ${BACKUP_BLOB_PREFIX:-techswap}
+    networks: [privada, salida-backup]
+
+networks:
+  # Solo la usa el servicio backup para llegar a Blob Storage (HTTPS saliente).
+  # No publica puertos: nada de internet puede entrar por ella.
+  salida-backup:
+    driver: bridge

@@ -5,6 +5,9 @@
 #   infra/backup/restore.sh rails latest      # último backup de Rails
 #   infra/backup/restore.sh django <archivo>  # uno concreto (ver lista con: list)
 #   infra/backup/restore.sh django list       # lista los backups disponibles
+#   infra/backup/restore.sh django 'https://<cuenta>.blob.core.windows.net/<contenedor>/<ruta>.dump?<SAS-de-lectura>'
+#                                             # descarga el backup desde Azure Blob
+#                                             # Storage (copia externa) y lo restaura
 #
 # Pasos:
 #   1. Detiene los servicios que escriben en esa base (para no restaurar con
@@ -13,7 +16,8 @@
 #      transacción (si algo falla, la base queda como estaba).
 #   3. Django: vacía la caché de Redis (si no, se servirían datos de antes).
 #   4. Vuelve a encender los servicios y espera a que estén healthy.
-# Al final imprime el tiempo total: es el RTO real de la restauración.
+# Al final imprime el tiempo total: es el RTO real de la restauración
+# (incluida la descarga, si el backup viene de Blob Storage).
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -30,7 +34,7 @@ case "$target" in
     DB=$RAILS_DB_NAME;  ROLE=$RAILS_DB_USER
     SERVICES=(rails-1 rails-2) ;;
   *)
-    sed -n '2,16p' "$0"; exit 1 ;;
+    sed -n '2,20p' "$0"; exit 1 ;;
 esac
 
 log() { echo "[$(date +%H:%M:%S)] $*"; }
@@ -41,15 +45,24 @@ if [ "$choice" = list ]; then
   exit 0
 fi
 
+t0=$(date +%s)
 if [ "$choice" = latest ]; then
   file=$(in_backup sh -c "ls -1t /backups/$DB/*.dump 2>/dev/null | head -1")
+elif [[ "$choice" == https://* ]]; then
+  # Copia externa: se descarga dentro del contenedor backup (tiene curl y salida
+  # a internet en producción). El nombre se toma de la URL sin el token SAS.
+  name=$(basename "${choice%%\?*}")
+  file="/backups/$DB/$name"
+  log "Descargando $name desde Blob Storage"
+  in_backup sh -c 'mkdir -p "$(dirname "$2")" && curl -fsS --retry 3 --max-time 600 -o "$2.part" "$1" && mv "$2.part" "$2"' \
+    _ "$choice" "$file" || { echo "No se pudo descargar el backup (¿SAS caducado o sin permiso de lectura?)" >&2; exit 1; }
+  log "    descargado: $(in_backup sh -c "stat -c %s '$file'") bytes en $(( $(date +%s) - t0 )) s"
 else
   file="/backups/$DB/$(basename "$choice")"
 fi
 [ -n "$file" ] && in_backup test -f "$file" || { echo "No existe el backup: ${file:-ninguno}" >&2; exit 1; }
 
 log "Restaurando $DB desde $(basename "$file")"
-t0=$(date +%s)
 
 log "1/4 Deteniendo ${SERVICES[*]}"
 docker compose stop "${SERVICES[@]}" >/dev/null 2>&1

@@ -115,6 +115,26 @@ groups:
           summary: "No hay métricas de backup"
           description: "El servicio backup no está escribiendo /metrics/backup.prom o node-exporter no lo lee."
 
+      # Copia externa a Azure Blob Storage (paso 5). Estas métricas solo existen
+      # cuando la copia está configurada, así que en local no se activan.
+      - alert: BackupExternoFallido
+        expr: techswap_backup_offsite_last_run_success == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Falló la copia de {{ $labels.database }} a Blob Storage"
+          description: "El backup local existe, pero no salió de la VM. Revisar: docker compose logs backup (¿SAS caducado?)."
+
+      - alert: BackupExternoAntiguo
+        expr: time() - techswap_backup_offsite_last_success_timestamp_seconds > 2 * 3600 + 600
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "La última copia externa de {{ $labels.database }} es demasiado antigua"
+          description: "Hace {{ $value | humanizeDuration }} que no se copia un backup a Blob Storage."
+
   - name: techswap-errores
     rules:
       # % de respuestas 5xx por réplica (Django y Rails).
